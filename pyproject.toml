@@ -1,0 +1,49 @@
+[project]
+name = "docmem"
+version = "0.1.0"
+description = "本地工作文档总结 Agent：分层记忆（L0/L1/L2/L3）+ 全链路可溯源 + 两段式召回"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    # 云端 LLM：anthropic SDK 指向 AICodeMirror（Anthropic Messages API 兼容）
+    "anthropic>=0.39",
+    # 本地 Embedding：fastembed（ONNX，无 torch）；默认 multilingual-e5-large（1024 维）
+    "fastembed>=0.4",
+    # 向量检索：sqlite-vec（vec0 虚拟表）
+    "sqlite-vec>=0.1.6",
+    # 配置文件
+    "pyyaml>=6.0",
+    # 向量/RRF 数值处理
+    "numpy>=1.26",
+    # 本地开发期从 .env 读取密钥到环境变量（密钥不落盘进配置/代码）
+    "python-dotenv>=1.0",
+    "jieba>=0.42",
+    "python-docx>=1.1",
+    "python-pptx>=0.6",
+    "pdfplumber>=0.11",
+]
+
+# 可选后端 bge-m3 走手动安装，避免把 torch/CUDA 拖进默认锁与默认环境：
+#   uv pip install sentence-transformers
+# 然后 config 设 embedding.provider: sentence_transformers + model: bge-m3。
+
+[project.scripts]
+docmem = "docmem.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# 顶层扁平包；schema.sql / default_config.yaml 作为包内数据随包打包
+packages = ["docmem"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
