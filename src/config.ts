@@ -1,8 +1,5 @@
 /** 配置加载。config.yaml 提供旋钮，密钥永远只从环境变量读取。
  * 加载顺序：内置默认 → 记忆库内 config.yaml 深度覆盖。
- *
- * 与 Python 版差异（轻量化）：去掉 embedding / offload / privacy 段——
- * 召回只走 FTS5 关键词，治理相似度由向量余弦改为词集 Jaccard。
  */
 
 import * as fs from "node:fs";
@@ -12,7 +9,7 @@ import { ConfigError } from "./errors.js";
 import type { MemoryPaths } from "./paths.js";
 
 /** `docmem init` 会把这份默认配置原样写入 <记忆库>/config.yaml（保留注释）。 */
-export const DEFAULT_CONFIG_YAML = `# docmem 默认配置（TypeScript 轻量版）。
+export const DEFAULT_CONFIG_YAML = `# docmem 默认配置。
 # \`docmem init\` 会把本文件原样拷贝到 <记忆库>/config.yaml，可手改。
 # ⚠ 密钥不在此处：只从环境变量 ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN 读取。
 

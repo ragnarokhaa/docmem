@@ -1,4 +1,4 @@
-/** 极简 .env 加载（替代 python-dotenv，零依赖）：
+/** 极简 .env 加载（零依赖）：
  * 读 ./.env 的 KEY=VALUE 行进环境变量；不覆盖已存在的变量；密钥不落盘进配置/代码。 */
 
 import * as fs from "node:fs";
