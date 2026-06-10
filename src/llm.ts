@@ -1,6 +1,6 @@
 /** 云端 LLM 客户端：原生 fetch 调 Anthropic Messages API（AICodeMirror 兼容）。
  *
- * 轻量化决定：去掉 anthropic SDK，直接 POST {base_url}/v1/messages，零依赖。
+ * 直接 POST {base_url}/v1/messages，零依赖。
  * 密钥只从环境变量读取，按变量名选择鉴权头（x-api-key 或 Bearer）。
  */
 

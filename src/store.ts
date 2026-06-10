@@ -1,7 +1,6 @@
 /** SQLite 存储层：连接、建 schema、init 幂等、CRUD、FTS5 检索、下钻。
  *
- * 轻量化决定：用 Node 内置 node:sqlite（含 FTS5），去掉 sqlite-vec 向量表——
- * 召回与治理改走 FTS5 + 词集相似度，零原生依赖。
+ * 用 Node 内置 node:sqlite（含 FTS5），零原生依赖；召回与治理走 FTS5 + 词集相似度。
  *
  * FTS5 用常规表（非 external-content）：基表保留逐字原文（L0 可下钻），
  * `*_fts` 存「分词后」的可索引形式，两者 rowid 对齐以便 MATCH 命中后 JOIN 回原文。
@@ -14,7 +13,7 @@ import { DEFAULT_CONFIG_YAML } from "./config.js";
 import { StoreError } from "./errors.js";
 import type { MemoryPaths } from "./paths.js";
 
-export const SCHEMA_VERSION = 2; // v2：移除 *_vec 向量表
+export const SCHEMA_VERSION = 2;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta(

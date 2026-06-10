@@ -2,7 +2,7 @@
  *
  * 为什么自己分词：`*_fts` 用常规 FTS5 表，写入路径要在基表逐字原文之外、再存一份
  * 「分词后」的可索引形式：
- *   - 中文：Intl.Segmenter（Node 自带 ICU 词典分词，替代 Python 版的 jieba，零依赖）
+ *   - 中文：Intl.Segmenter（Node 自带 ICU 词典分词，零依赖）
  *     切词后用空格连接，unicode61 即按空格切出词；
  *   - 英文：原样交给 unicode61（自带小写化与按空白/标点切分）。
  * 查询侧用同样的切词，保证 MATCH 命中。

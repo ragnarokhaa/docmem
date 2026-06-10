@@ -1,7 +1,7 @@
 {
   "name": "docmem",
   "version": "0.2.0",
-  "description": "本地工作文档总结 Agent（TypeScript 轻量版）：分层记忆 L0/L1/L2/L3 + 全链路可溯源 + FTS5 全文召回",
+  "description": "本地工作文档总结 Agent：分层记忆 L0/L1/L2/L3 + 全链路可溯源 + FTS5 全文召回，运行时仅 1 个依赖",
   "license": "MIT",
   "type": "module",
   "engines": {

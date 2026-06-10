@@ -1,7 +1,7 @@
 /** 文档解析 → 纯文本。
  *
- * 轻量化决定：TS 版只内置 md/txt（零依赖）。pdf/docx/pptx 解析库体积大，
- * 不进默认依赖；需要时可先转成 md/txt 再 ingest（报错信息里有提示）。
+ * 内置 md/txt（零依赖）。pdf/docx/pptx 解析库体积大，不进默认依赖；
+ * 需要时可先转成 md/txt 再 ingest（报错信息里有提示）。
  */
 
 import * as fs from "node:fs";
@@ -32,7 +32,7 @@ export function parseFile(p: string): ParsedDoc {
   const ext = path.extname(p).toLowerCase();
   if (!SUPPORTED_EXTS.has(ext)) {
     if ([".pdf", ".docx", ".pptx"].includes(ext)) {
-      throw new ParseError(`TS 轻量版暂不内置 ${ext} 解析；请先转成 md/txt 再 ingest`);
+      throw new ParseError(`暂不内置 ${ext} 解析；请先转成 md/txt 再 ingest`);
     }
     throw new ParseError(`不支持的格式：${ext}（支持 ${[...SUPPORTED_EXTS].sort().join(", ")}）`);
   }
