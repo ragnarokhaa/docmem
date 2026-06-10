@@ -1,20 +1,5 @@
-# 记忆库（运行期数据：state.db / refs / scenarios / canvas / profile / logs，不进仓库）
-/.docmem/
-
-# 环境与密钥
+node_modules/
+dist/
+.docmem/
 .env
-
-# 参考资料缓存（克隆的 TencentDB-Agent-Memory 等）
-.cache/
-
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-.pytest_cache/
-.ruff_cache/
-*.egg-info/
-# uv.lock 故意提交：应用类项目锁定依赖以保证可复现
-
-# 系统
-.DS_Store
+*.log

@@ -1,0 +1,30 @@
+{
+  "name": "docmem",
+  "version": "0.2.0",
+  "description": "本地工作文档总结 Agent（TypeScript 轻量版）：分层记忆 L0/L1/L2/L3 + 全链路可溯源 + FTS5 全文召回",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "bin": {
+    "docmem": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "docmem": "node dist/cli.js"
+  },
+  "dependencies": {
+    "yaml": "^2.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}
