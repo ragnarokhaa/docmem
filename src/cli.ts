@@ -367,6 +367,7 @@ const USAGE = `docmem — 本地工作文档总结 Agent（TypeScript 轻量版�
   ask <query> [-k n]           召回 + LLM 作答（答案带 [ref:atom_id]）
   action-items [--status s] [--owner o]
                                跨文档行动项清单
+  tui                          启动交互式 TUI（前台单进程服务）
 
 公共选项：--home <dir>   记忆库根目录（默认 ./.docmem，或 $DOCMEM_HOME）
 `;
@@ -434,6 +435,10 @@ async function main(): Promise<number> {
         return await cmdAsk(home, positionals.join(" "), k);
       case "action-items":
         return cmdActionItems(home, values.status, values.owner);
+      case "tui": {
+        const { runTui } = await import("./tui/app.js");
+        return await runTui({ home });
+      }
       default:
         console.log(bad("未知命令", cmd));
         console.log(USAGE);

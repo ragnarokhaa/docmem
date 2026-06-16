@@ -257,6 +257,16 @@ export class Engine {
     return store.listActionItems(this.con, opts);
   }
 
+  /** 各表行数统计（Dashboard 用）。 */
+  stats(): Record<string, number> {
+    return store.stats(this.con);
+  }
+
+  /** 当前是否已配置云端 LLM 密钥（不触发网络）。 */
+  hasCredential(): boolean {
+    return this.cfg.resolveCredential() != null;
+  }
+
   /** 底层连接（供 adapters 等高级用法；普通流程请用上面的方法）。 */
   get db(): DB {
     return this.con;
