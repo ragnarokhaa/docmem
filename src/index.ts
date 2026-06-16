@@ -24,3 +24,13 @@ export type { SummaryResult } from "./summarize.js";
 export { recall, answer } from "./recall.js";
 export type { RecallResult, RecallHit, AskResult } from "./recall.js";
 export { loadDotenv } from "./dotenv.js";
+export { Engine } from "./engine.js";
+export type {
+  EngineOptions,
+  DoctorReport,
+  DoctorStorage,
+  DoctorL3Usage,
+  SummarizeOutcome,
+  SummaryValidation,
+  SummaryDrill,
+} from "./engine.js";
