@@ -1,7 +1,7 @@
 {
   "name": "docmem",
   "version": "0.2.0",
-  "description": "本地工作文档总结 Agent：分层记忆 L0/L1/L2/L3 + 全链路可溯源 + FTS5 全文召回，运行时仅 1 个依赖",
+  "description": "本地工作文档总结 Agent：分层记忆 L0/L1/L2/L3 + 全链路可溯源 + FTS5 全文召回；核心运行时仅 yaml，可选 Ink TUI",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -17,13 +17,18 @@
   "scripts": {
     "build": "tsc",
     "test": "vitest run",
-    "docmem": "node dist/cli.js"
+    "docmem": "node dist/cli.js",
+    "tui": "node dist/cli.js tui"
   },
   "dependencies": {
+    "ink": "^5.2.1",
+    "react": "^18.3.1",
     "yaml": "^2.6.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "ink-testing-library": "^4.0.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   }

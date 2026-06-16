@@ -3,6 +3,9 @@
  *
  * 子命令：init / doctor / ingest / summarize / drill-down / recall / ask / action-items。
  * 公共选项：--home <dir>（默认 ./.docmem，或环境变量 DOCMEM_HOME）。
+ *
+ * 本文件只负责「解析参数 → 调用 Engine → 渲染输出」；业务逻辑全部在 ./engine.ts，
+ * 因此 TUI / Obsidian / 飞书适配器可复用同一个 Engine。
  */
 
 // 静音 node:sqlite 的 ExperimentalWarning（不影响其他告警）
@@ -13,18 +16,12 @@ process.emitWarning = ((warning: unknown, ...args: unknown[]) => {
   (origEmitWarning as (...a: unknown[]) => void)(warning, ...args);
 }) as typeof process.emitWarning;
 
-import * as fs from "node:fs";
 import { parseArgs } from "node:util";
 
-import { Config } from "./config.js";
 import { loadDotenv } from "./dotenv.js";
-import { DocmemError } from "./errors.js";
-import * as ingestmod from "./ingest.js";
-import { LLMClient, probe, type LLMLike } from "./llm.js";
-import { MemoryPaths } from "./paths.js";
-import * as rec from "./recall.js";
-import * as store from "./store.js";
-import * as summ from "./summarize.js";
+import { Engine } from "./engine.js";
+import { ConfigError, DocmemError, StoreError } from "./errors.js";
+import { reportCounts } from "./ingest.js";
 
 // --------------------------------------------------------------------------
 // 输出小工具
@@ -34,39 +31,24 @@ const bad = (label: string, detail = "") => `  \x1b[31m✗\x1b[0m ${label}` + (d
 const dot = (label: string, detail = "") => `  • ${label}` + (detail ? `  ${detail}` : "");
 const section = (title: string) => `\n\x1b[1m${title}\x1b[0m`;
 
-function buildLLM(cfg: Config): LLMClient {
-  return new LLMClient(cfg); // 缺密钥即抛 ConfigError
-}
-
-/** 读取 L3 冻结顶层（MEMORY.md + USER.md）作为会话级背景注入。 */
-function loadL3(paths: MemoryPaths): string {
-  const parts: string[] = [];
-  for (const p of [paths.memoryMd, paths.userMd]) {
-    let t = "";
-    try {
-      t = fs.readFileSync(p, "utf-8").trim();
-    } catch {
-      /* 缺文件即空 */
+/** 打开已初始化的记忆库；未初始化则打印友好提示并返回 null（沿用旧 requireStore 的 UX）。 */
+function openEngine(home: string | undefined): Engine | null {
+  try {
+    return Engine.open({ home });
+  } catch (e) {
+    if (e instanceof StoreError) {
+      console.log(bad("记忆库未初始化", "先运行 `docmem init`"));
+      return null;
     }
-    if (t) parts.push(`## ${p.split("/").pop()}\n${t}`);
+    throw e;
   }
-  return parts.join("\n\n");
-}
-
-function requireStore(paths: MemoryPaths): store.DB | null {
-  if (!fs.existsSync(paths.dbFile)) {
-    console.log(bad("记忆库未初始化", "先运行 `docmem init`"));
-    return null;
-  }
-  return store.openStore(paths);
 }
 
 // --------------------------------------------------------------------------
 // init
 // --------------------------------------------------------------------------
 function cmdInit(home: string | undefined): number {
-  const paths = MemoryPaths.resolve(home);
-  const report = store.initMemory(paths);
+  const report = Engine.init({ home });
 
   console.log(section("docmem init"));
   console.log(dot("记忆库根目录", report.home));
@@ -83,7 +65,7 @@ function cmdInit(home: string | undefined): number {
     console.log(ok("初始化 L3 文件", report.seededProfile.map((p) => p.split("/").pop()).join("、")));
   }
   console.log(dot(`schema 版本 v${report.schemaVersion}`));
-  console.log(`\n完成。下一步：\`docmem doctor\` 自检，或编辑 ${paths.configFile}`);
+  console.log(`\n完成。下一步：\`docmem doctor\` 自检，或编辑 ${report.home}/config.yaml`);
   return 0;
 }
 
@@ -91,53 +73,38 @@ function cmdInit(home: string | undefined): number {
 // doctor
 // --------------------------------------------------------------------------
 async function cmdDoctor(home: string | undefined, noLlm: boolean): Promise<number> {
-  const paths = MemoryPaths.resolve(home);
-  const cfg = Config.load(paths);
-  let overallOk = true;
+  const rep = await Engine.doctor({ home, noLlm });
 
   console.log(section("配置"));
-  console.log(dot("记忆库根目录", paths.home));
-  console.log(dot("LLM", `${cfg.llm.provider} · ${cfg.llm.model}`));
-  console.log(dot("LLM base_url", cfg.llm.baseUrl));
+  console.log(dot("记忆库根目录", rep.home));
+  console.log(dot("LLM", `${rep.llm.provider} · ${rep.llm.model}`));
+  console.log(dot("LLM base_url", rep.llm.baseUrl));
   console.log(dot("召回", `FTS5 关键词（BM25）· 中文 Intl.Segmenter 分词`));
 
   console.log(section("存储（SQLite + FTS5，node:sqlite 内置）"));
-  if (!fs.existsSync(paths.dbFile)) {
+  const st = rep.storage;
+  if (!st.dbExists) {
     console.log(bad("state.db 不存在", "先运行 `docmem init`"));
-    overallOk = false;
+  } else if (st.openError != null) {
+    console.log(bad("打开存储失败", st.openError));
   } else {
-    try {
-      const con = store.openStore(paths);
-      try {
-        const tables = store.listTables(con);
-        const missing = [...store.EXPECTED_TABLES].filter((t) => !tables.has(t));
-        if (missing.length) {
-          console.log(bad("schema 缺表", missing.sort().join("、")));
-          overallOk = false;
-        } else {
-          console.log(ok("schema 完整", `v${store.getMeta(con, "schema_version")}，${store.EXPECTED_TABLES.size} 张表/虚拟表`));
-        }
-        console.log(store.fts5Available(con) ? ok("FTS5") : bad("FTS5 不可用"));
-        const st = store.stats(con);
-        console.log(dot("行数", Object.entries(st).map(([k, v]) => `${k}=${v}`).join("  ")));
-      } finally {
-        con.close();
-      }
-    } catch (e) {
-      console.log(bad("打开存储失败", e instanceof Error ? e.message : String(e)));
-      overallOk = false;
+    if (st.schemaComplete) {
+      console.log(ok("schema 完整", `v${st.schemaVersion}，${st.expectedTableCount} 张表/虚拟表`));
+    } else {
+      console.log(bad("schema 缺表", (st.missingTables ?? []).join("、")));
     }
+    console.log(st.fts5 ? ok("FTS5") : bad("FTS5 不可用"));
+    console.log(dot("行数", Object.entries(st.stats ?? {}).map(([k, v]) => `${k}=${v}`).join("  ")));
   }
 
   console.log(section("云端 LLM 自检"));
-  if (noLlm) {
+  if (rep.noLlm) {
     console.log(dot("已跳过", "--no-llm"));
   } else {
-    const info = await probe(cfg);
+    const info = rep.llmProbe!;
     if (!info.keyPresent) {
       console.log(bad("未找到密钥", info.detail));
       console.log(dot("提示", "设置 ANTHROPIC_API_KEY 或 ANTHROPIC_AUTH_TOKEN（可放 .env）"));
-      overallOk = false;
     } else {
       console.log(dot("密钥来源", `${info.keySource}（${info.keyScheme}）`)); // 仅变量名，绝不含密钥值
       if (info.reachable) {
@@ -145,68 +112,49 @@ async function cmdDoctor(home: string | undefined, noLlm: boolean): Promise<numb
         console.log(dot("响应", info.detail));
       } else {
         console.log(bad("无法连通", info.detail));
-        overallOk = false;
       }
     }
   }
 
-  // L3 用量
-  if (fs.existsSync(paths.dbFile)) {
+  if (rep.l3.length) {
     console.log(section("L3 冻结顶层用量"));
-    const targets: Array<[string, string, number]> = [
-      [paths.memoryMd, "MEMORY.md", cfg.profile.memoryCharLimit],
-      [paths.userMd, "USER.md", cfg.profile.userCharLimit],
-    ];
-    for (const [file, name, limit] of targets) {
-      let chars = 0;
-      try {
-        chars = fs.readFileSync(file, "utf-8").length;
-      } catch {
-        /* 缺文件即 0 */
-      }
-      const pct = limit ? (chars / limit) * 100 : 0;
-      const line = `${chars}/${limit} 字（${pct.toFixed(0)}%）`;
-      if (chars > limit) {
-        console.log(bad(name, line + " 超预算！"));
-        overallOk = false;
-      } else {
-        console.log(dot(name, line));
-      }
+    for (const u of rep.l3) {
+      const pct = u.limit ? (u.chars / u.limit) * 100 : 0;
+      const line = `${u.chars}/${u.limit} 字（${pct.toFixed(0)}%）`;
+      if (u.over) console.log(bad(u.name, line + " 超预算！"));
+      else console.log(dot(u.name, line));
     }
   }
 
   console.log(section("结论"));
-  console.log(overallOk ? ok("全部检查通过") : bad("存在未通过项（见上）"));
-  return overallOk ? 0 : 1;
+  console.log(rep.overallOk ? ok("全部检查通过") : bad("存在未通过项（见上）"));
+  return rep.overallOk ? 0 : 1;
 }
 
 // --------------------------------------------------------------------------
 // ingest
 // --------------------------------------------------------------------------
 async function cmdIngest(home: string | undefined, noLlm: boolean, inputs: string[]): Promise<number> {
-  const paths = MemoryPaths.resolve(home);
-  const con = requireStore(paths);
-  if (con == null) return 1;
-  const cfg = Config.load(paths);
+  const eng = openEngine(home);
+  if (eng == null) return 1;
 
-  let llm: LLMLike | null = null;
   if (noLlm) {
     console.log(dot("提示", "--no-llm：仅解析+切分+索引 L0，跳过 L1 原子抽取"));
-  } else {
-    try {
-      llm = buildLLM(cfg);
-    } catch (e) {
-      console.log(bad("云端 LLM 不可用", e instanceof Error ? e.message : String(e)));
-      console.log(dot("提示", "设置密钥后重试，或加 --no-llm 仅建 L0（不抽原子）"));
-      con.close();
-      return 1;
-    }
   }
 
   const warnings: string[] = [];
-  let report: ingestmod.IngestReport;
   try {
-    report = await ingestmod.ingestPaths(con, paths, cfg, llm, inputs, { logger: (l) => warnings.push(l) });
+    let report;
+    try {
+      report = await eng.ingest(inputs, { noLlm, logger: (l) => warnings.push(l) });
+    } catch (e) {
+      if (e instanceof ConfigError) {
+        console.log(bad("云端 LLM 不可用", e.message));
+        console.log(dot("提示", "设置密钥后重试，或加 --no-llm 仅建 L0（不抽原子）"));
+        return 1;
+      }
+      throw e;
+    }
 
     console.log(section("Ingest 结果"));
     if (report.docs.length === 0) console.log(dot("无可处理文件", "支持 md/txt"));
@@ -228,43 +176,34 @@ async function cmdIngest(home: string | undefined, noLlm: boolean, inputs: strin
         if (extra.length) console.log(dot("", extra.join("  ")));
       }
     }
-  } finally {
-    con.close();
-  }
 
-  if (warnings.length) {
-    console.log(section("LLM 抽取告警"));
-    for (const line of warnings.slice(0, 5)) console.log(dot("", line));
+    if (warnings.length) {
+      console.log(section("LLM 抽取告警"));
+      for (const line of warnings.slice(0, 5)) console.log(dot("", line));
+    }
+    return reportCounts(report).nError ? 1 : 0;
+  } finally {
+    eng.close();
   }
-  return ingestmod.reportCounts(report).nError ? 1 : 0;
 }
 
 // --------------------------------------------------------------------------
 // summarize
 // --------------------------------------------------------------------------
 async function cmdSummarize(home: string | undefined, noLlm: boolean, doc: string, style?: string): Promise<number> {
-  const paths = MemoryPaths.resolve(home);
-  const con = requireStore(paths);
-  if (con == null) return 1;
-  const cfg = Config.load(paths);
-
-  let llm: LLMLike | null = null;
-  if (!noLlm) {
-    try {
-      llm = buildLLM(cfg);
-    } catch (e) {
-      console.log(bad("云端 LLM 不可用", e instanceof Error ? e.message : String(e)));
-      console.log(dot("提示", "加 --no-llm 用确定性回退（按类型分组，仍带 ref）"));
-      con.close();
-      return 1;
-    }
-  }
+  const eng = openEngine(home);
+  if (eng == null) return 1;
 
   try {
-    let res: summ.SummaryResult;
+    let outcome;
     try {
-      res = await summ.summarizeDocument(con, paths, cfg, llm, doc, { style });
+      outcome = await eng.summarize(doc, { noLlm, style });
     } catch (e) {
+      if (e instanceof ConfigError) {
+        console.log(bad("云端 LLM 不可用", e.message));
+        console.log(dot("提示", "加 --no-llm 用确定性回退（按类型分组，仍带 ref）"));
+        return 1;
+      }
       if (e instanceof DocmemError) {
         console.log(bad("摘要失败", e.message));
         return 1;
@@ -272,8 +211,7 @@ async function cmdSummarize(home: string | undefined, noLlm: boolean, doc: strin
       throw e;
     }
 
-    const md = fs.readFileSync(res.scenarioPath, "utf-8");
-    const [nLines, withRef, unresolved] = summ.validate(con, md);
+    const { result: res, validation } = outcome;
     console.log(section("Summarize 结果"));
     console.log(ok("文档", `${res.title}  (${res.docId})`));
     if (res.usedFallback) console.log(dot("模式", "确定性回退（未用 LLM 或解析失败）"));
@@ -281,32 +219,32 @@ async function cmdSummarize(home: string | undefined, noLlm: boolean, doc: strin
     console.log(ok("Mermaid 画布", res.canvasPath));
 
     console.log(section("ref 校验（L2 → L0 不变量）"));
-    if (nLines > 0 && withRef === nLines && unresolved.length === 0) {
-      console.log(ok("每条都带可解析 ref", `${withRef}/${nLines} 条，${res.nRefs} 个 ref 均可下钻`));
+    if (validation.nLines > 0 && validation.withRef === validation.nLines && validation.unresolved.length === 0) {
+      console.log(ok("每条都带可解析 ref", `${validation.withRef}/${validation.nLines} 条，${res.nRefs} 个 ref 均可下钻`));
     } else {
-      console.log(bad("ref 校验未通过", `带 ref ${withRef}/${nLines}，无法解析 ${unresolved.length} 个`));
+      console.log(
+        bad("ref 校验未通过", `带 ref ${validation.withRef}/${validation.nLines}，无法解析 ${validation.unresolved.length} 个`),
+      );
       return 1;
     }
 
     // 下钻演示（摘要条目 → L0 原文）
-    for (const [line, refs] of summ.iterRefLines(md)) {
-      if (refs.length === 0) continue;
-      const ch = store.drillDown(con, refs[0]);
+    if (outcome.drill != null) {
+      const d = outcome.drill;
       console.log(section("下钻演示（摘要条目 → L0 原文）"));
-      console.log(dot("摘要条目", line.trim().slice(0, 72)));
-      console.log(dot("ref", refs[0]));
-      if (ch != null) {
-        const text = ch.text ?? "";
-        console.log(ok("取回来源 chunk", ch.chunk_id));
+      console.log(dot("摘要条目", d.line.trim().slice(0, 72)));
+      console.log(dot("ref", d.ref));
+      if (d.chunk != null) {
+        const text = d.chunk.text ?? "";
+        console.log(ok("取回来源 chunk", d.chunk.chunk_id));
         console.log(dot("原文片段", text.split(/\s+/).join(" ").slice(0, 80) + (text.length > 80 ? "…" : "")));
       } else {
-        console.log(bad("下钻失败", refs[0]));
+        console.log(bad("下钻失败", d.ref));
       }
-      break;
     }
     return 0;
   } finally {
-    con.close();
+    eng.close();
   }
 }
 
@@ -314,11 +252,10 @@ async function cmdSummarize(home: string | undefined, noLlm: boolean, doc: strin
 // drill-down / recall / ask / action-items
 // --------------------------------------------------------------------------
 function cmdDrill(home: string | undefined, ref: string): number {
-  const paths = MemoryPaths.resolve(home);
-  const con = requireStore(paths);
-  if (con == null) return 1;
+  const eng = openEngine(home);
+  if (eng == null) return 1;
   try {
-    const row = store.drillDown(con, ref);
+    const row = eng.drillDown(ref);
     if (row == null) {
       console.log(bad("未找到", `ref=${ref} 无法解析到 chunk`));
       return 1;
@@ -331,17 +268,15 @@ function cmdDrill(home: string | undefined, ref: string): number {
     console.log(row.text);
     return 0;
   } finally {
-    con.close();
+    eng.close();
   }
 }
 
 function cmdRecall(home: string | undefined, query: string, k?: number): number {
-  const paths = MemoryPaths.resolve(home);
-  const con = requireStore(paths);
-  if (con == null) return 1;
-  const cfg = Config.load(paths);
+  const eng = openEngine(home);
+  if (eng == null) return 1;
   try {
-    const result = rec.recall(con, cfg, query, { k });
+    const result = eng.recall(query, { k });
     console.log(section(`召回（策略：${result.strategyUsed}）`));
     if (result.hits.length === 0) {
       console.log(dot("无命中", "换个关键词，或确认已 ingest"));
@@ -349,7 +284,9 @@ function cmdRecall(home: string | undefined, query: string, k?: number): number 
     }
     for (const h of result.hits) {
       const flag = h.conflict ? " \x1b[31m⚠冲突\x1b[0m" : "";
-      console.log(ok(`[${h.atom.type}] ${h.atom.content.slice(0, 48)}`, `${h.atom.atom_id} · ${h.source} · ${h.score.toFixed(3)}${flag}`));
+      console.log(
+        ok(`[${h.atom.type}] ${h.atom.content.slice(0, 48)}`, `${h.atom.atom_id} · ${h.source} · ${h.score.toFixed(3)}${flag}`),
+      );
     }
     if (result.conflicts.length) {
       console.log(section("跨文档矛盾标注"));
@@ -357,25 +294,24 @@ function cmdRecall(home: string | undefined, query: string, k?: number): number 
     }
     return 0;
   } finally {
-    con.close();
+    eng.close();
   }
 }
 
 async function cmdAsk(home: string | undefined, query: string, k?: number): Promise<number> {
-  const paths = MemoryPaths.resolve(home);
-  const con = requireStore(paths);
-  if (con == null) return 1;
-  const cfg = Config.load(paths);
-  let llm: LLMClient;
+  const eng = openEngine(home);
+  if (eng == null) return 1;
   try {
-    llm = buildLLM(cfg);
-  } catch (e) {
-    console.log(bad("云端 LLM 不可用", e instanceof Error ? e.message : String(e)));
-    con.close();
-    return 1;
-  }
-  try {
-    const res = await rec.answer(con, cfg, llm, query, { l3Text: loadL3(paths), k });
+    let res;
+    try {
+      res = await eng.ask(query, { k });
+    } catch (e) {
+      if (e instanceof ConfigError) {
+        console.log(bad("云端 LLM 不可用", e.message));
+        return 1;
+      }
+      throw e;
+    }
     console.log(section("回答"));
     console.log(res.answer);
     console.log(section(`来源（召回策略：${res.recall.strategyUsed}）`));
@@ -389,16 +325,15 @@ async function cmdAsk(home: string | undefined, query: string, k?: number): Prom
     }
     return 0;
   } finally {
-    con.close();
+    eng.close();
   }
 }
 
 function cmdActionItems(home: string | undefined, status?: string, owner?: string): number {
-  const paths = MemoryPaths.resolve(home);
-  const con = requireStore(paths);
-  if (con == null) return 1;
+  const eng = openEngine(home);
+  if (eng == null) return 1;
   try {
-    const rows = store.listActionItems(con, { status, owner });
+    const rows = eng.actionItems({ status, owner });
     console.log(section("行动项"));
     if (rows.length === 0) {
       console.log(dot("（无）"));
@@ -410,7 +345,7 @@ function cmdActionItems(home: string | undefined, status?: string, owner?: strin
     }
     return 0;
   } finally {
-    con.close();
+    eng.close();
   }
 }
 
@@ -432,6 +367,7 @@ const USAGE = `docmem — 本地工作文档总结 Agent（TypeScript 轻量版�
   ask <query> [-k n]           召回 + LLM 作答（答案带 [ref:atom_id]）
   action-items [--status s] [--owner o]
                                跨文档行动项清单
+  tui                          启动交互式 TUI（前台单进程服务）
 
 公共选项：--home <dir>   记忆库根目录（默认 ./.docmem，或 $DOCMEM_HOME）
 `;
@@ -499,6 +435,10 @@ async function main(): Promise<number> {
         return await cmdAsk(home, positionals.join(" "), k);
       case "action-items":
         return cmdActionItems(home, values.status, values.owner);
+      case "tui": {
+        const { runTui } = await import("./tui/app.js");
+        return await runTui({ home });
+      }
       default:
         console.log(bad("未知命令", cmd));
         console.log(USAGE);
