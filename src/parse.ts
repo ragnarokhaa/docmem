@@ -7,6 +7,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import YAML from "yaml";
+
 import { ParseError } from "./errors.js";
 
 export const SUPPORTED_EXTS = new Set([".md", ".markdown", ".txt", ".text"]);
@@ -24,6 +26,32 @@ export function isSupported(p: string): boolean {
   return SUPPORTED_EXTS.has(path.extname(p).toLowerCase());
 }
 
+/** 剥离并解析 YAML frontmatter（Obsidian / Jekyll 风格）。
+ * 无 frontmatter 时 data=null、body=原文；YAML 非法时仍从正文剥离但 data=null。 */
+export function extractFrontmatter(input: string): { data: Record<string, unknown> | null; body: string } {
+  const lines = input.split("\n");
+  if ((lines[0] ?? "").trim() !== "---") return { data: null, body: input };
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (t === "---" || t === "...") {
+      end = i;
+      break;
+    }
+  }
+  if (end === -1) return { data: null, body: input };
+  const fmText = lines.slice(1, end).join("\n");
+  const body = lines.slice(end + 1).join("\n");
+  let data: Record<string, unknown> | null = null;
+  try {
+    const parsed = YAML.parse(fmText);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
+  } catch {
+    /* frontmatter YAML 非法：忽略结构化数据，但仍从正文剥离 */
+  }
+  return { data, body };
+}
+
 /** 解析单个文件。不支持/空文本均抛 ParseError。 */
 export function parseFile(p: string): ParsedDoc {
   if (!fs.existsSync(p) || !fs.statSync(p).isFile()) {
@@ -37,12 +65,20 @@ export function parseFile(p: string): ParsedDoc {
     throw new ParseError(`不支持的格式：${ext}（支持 ${[...SUPPORTED_EXTS].sort().join(", ")}）`);
   }
 
-  let text = normalizeNewlines(readText(p));
-  if (!text.trim()) throw new ParseError(`解析得到空文本：${p}`);
+  const raw = normalizeNewlines(readText(p));
+  if (!raw.trim()) throw new ParseError(`解析得到空文本：${p}`);
+
+  // 剥离 frontmatter：正文不含元数据；标题优先取 frontmatter.title
+  const { data: frontmatter, body } = extractFrontmatter(raw);
+  const text = body;
+  if (!text.trim()) throw new ParseError(`解析得到空文本（仅有 frontmatter）：${p}`);
 
   const stem = path.basename(p, ext);
+  const fmTitle = frontmatter && typeof frontmatter.title === "string" ? frontmatter.title.trim() : "";
   let title: string;
-  if (ext === ".md" || ext === ".markdown") {
+  if (fmTitle) {
+    title = fmTitle;
+  } else if (ext === ".md" || ext === ".markdown") {
     title = mdTitle(text) || stem;
   } else {
     title = firstNonemptyLine(text) || stem;

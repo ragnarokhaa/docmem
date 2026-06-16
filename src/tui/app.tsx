@@ -8,14 +8,16 @@
 import { Box, render, Text, useApp, useInput } from "ink";
 import { useEffect, useState } from "react";
 
+import * as obsidian from "../adapters/obsidian.js";
 import { Engine } from "../engine.js";
 import { StoreError } from "../errors.js";
+import { reportCounts } from "../ingest.js";
 import type { IngestReport } from "../ingest.js";
 import type { RecallHit } from "../recall.js";
 import type { ActionItemRow } from "../store.js";
 import { SelectList, TextInput, type SelectItem } from "./components.js";
 
-type View = "menu" | "dashboard" | "recall" | "ask" | "actions" | "ingest";
+type View = "menu" | "dashboard" | "recall" | "ask" | "actions" | "ingest" | "obsidian";
 
 // --------------------------------------------------------------------------
 // 顶部 / 底部
@@ -49,6 +51,7 @@ function MenuView({ onSelect, onQuit }: { onSelect: (v: View) => void; onQuit: (
     { label: "Ask        问答（需密钥）", value: "ask" },
     { label: "Actions    行动项", value: "actions" },
     { label: "Ingest     导入文档", value: "ingest" },
+    { label: "Obsidian   Vault 导入/导出", value: "obsidian" },
     { label: "Quit       退出", value: "__quit" },
   ];
   return <SelectList items={items} onSelect={(it) => (it.value === "__quit" ? onQuit() : onSelect(it.value as View))} />;
@@ -301,6 +304,90 @@ function IngestView({ engine, onBack }: { engine: Engine; onBack: () => void }) 
 }
 
 // --------------------------------------------------------------------------
+// Obsidian（导入 / 导出）
+// --------------------------------------------------------------------------
+function ObsidianView({ engine, onBack }: { engine: Engine; onBack: () => void }) {
+  const vault = engine.cfg.obsidian.vaultPath;
+  const [phase, setPhase] = useState<"menu" | "running" | "done" | "error">("menu");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+
+  const doImport = async () => {
+    setPhase("running");
+    try {
+      const r = await obsidian.importVault(engine, { noLlm: !engine.hasCredential() });
+      const c = reportCounts(r.report);
+      setMsg(`导入：扫描 ${r.files.length} 文件 · 入库 ${c.nIngested} · 跳过 ${c.nSkipped} · 失败 ${c.nError}`);
+      setPhase("done");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setPhase("error");
+    }
+  };
+  const doExport = async () => {
+    setPhase("running");
+    try {
+      const res = obsidian.exportVault(engine);
+      setMsg(`导出：摘要 ${res.summaries.length} · 画布 ${res.canvases.length} · 镜像 chunk ${res.mirroredChunks} → ${res.outDir}`);
+      setPhase("done");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setPhase("error");
+    }
+  };
+
+  useInput(
+    (input, key) => {
+      if ((phase === "done" || phase === "error") && (key.escape || input === "q")) setPhase("menu");
+    },
+    { isActive: phase === "done" || phase === "error" },
+  );
+  useInput(
+    (_i, key) => {
+      if (phase === "menu" && key.escape) onBack();
+    },
+    { isActive: phase === "menu" },
+  );
+
+  if (!vault) {
+    return (
+      <Box flexDirection="column">
+        <Text color="red">未配置 Obsidian vault_path</Text>
+        <Text dimColor>编辑 .docmem/config.yaml 的 obsidian.vault_path 后重试。Esc 返回</Text>
+      </Box>
+    );
+  }
+  if (phase === "running") return <Text><Text color="yellow">●</Text> 处理中…</Text>;
+  if (phase === "done") {
+    return (
+      <Box flexDirection="column">
+        <Text color="green">{msg}</Text>
+        <Text dimColor>Esc 返回</Text>
+      </Box>
+    );
+  }
+  if (phase === "error") {
+    return (
+      <Box flexDirection="column">
+        <Text color="red">失败：{err}</Text>
+        <Text dimColor>Esc 返回</Text>
+      </Box>
+    );
+  }
+  const items: SelectItem<string>[] = [
+    { label: "Import  从 Vault 导入为记忆", value: "import" },
+    { label: "Export  把 L2 摘要写回 Vault", value: "export" },
+  ];
+  return (
+    <Box flexDirection="column">
+      <Text dimColor>Vault：{vault}</Text>
+      <SelectList items={items} onSelect={(it) => (it.value === "import" ? doImport() : doExport())} />
+      <Text dimColor>Enter 执行 · Esc 返回</Text>
+    </Box>
+  );
+}
+
+// --------------------------------------------------------------------------
 // App 根组件
 // --------------------------------------------------------------------------
 export function App({ engine }: { engine: Engine }) {
@@ -317,6 +404,7 @@ export function App({ engine }: { engine: Engine }) {
       {view === "ask" && <AskView engine={engine} onBack={back} />}
       {view === "actions" && <ActionsView engine={engine} onBack={back} />}
       {view === "ingest" && <IngestView engine={engine} onBack={back} />}
+      {view === "obsidian" && <ObsidianView engine={engine} onBack={back} />}
       <Footer view={view} />
     </Box>
   );

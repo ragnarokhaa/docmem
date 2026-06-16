@@ -18,6 +18,7 @@ process.emitWarning = ((warning: unknown, ...args: unknown[]) => {
 
 import { parseArgs } from "node:util";
 
+import * as obsidian from "./adapters/obsidian.js";
 import { loadDotenv } from "./dotenv.js";
 import { Engine } from "./engine.js";
 import { ConfigError, DocmemError, StoreError } from "./errors.js";
@@ -329,6 +330,74 @@ async function cmdAsk(home: string | undefined, query: string, k?: number): Prom
   }
 }
 
+async function cmdObsidian(
+  home: string | undefined,
+  action: string,
+  opts: { vault?: string; noLlm: boolean },
+): Promise<number> {
+  const eng = openEngine(home);
+  if (eng == null) return 1;
+  try {
+    const vaultPath = opts.vault ?? eng.cfg.obsidian.vaultPath;
+    if (!vaultPath) {
+      console.log(bad("未配置 Vault", "在 config.yaml 设 obsidian.vault_path，或用 --vault <路径>"));
+      return 1;
+    }
+
+    if (action === "import") {
+      const useNoLlm = opts.noLlm || !eng.hasCredential();
+      console.log(section("Obsidian 导入"));
+      console.log(dot("Vault", vaultPath));
+      if (useNoLlm) console.log(dot("提示", "无密钥或 --no-llm：仅建 L0，跳过 L1 抽取"));
+      let r: Awaited<ReturnType<typeof obsidian.importVault>>;
+      try {
+        r = await obsidian.importVault(eng, { vaultPath: opts.vault, noLlm: useNoLlm });
+      } catch (e) {
+        if (e instanceof DocmemError) {
+          console.log(bad("导入失败", e.message));
+          return 1;
+        }
+        throw e;
+      }
+      const c = reportCounts(r.report);
+      console.log(ok("扫描文件", `${r.files.length} 个`));
+      console.log(
+        ok("结果", `导入 ${c.nIngested} · 跳过 ${c.nSkipped} · 失败 ${c.nError} · ${c.totalChunks} chunk / ${c.totalAtoms} atom`),
+      );
+      for (const d of r.report.docs.filter((x) => x.status === "error")) {
+        console.log(bad(d.path.split("/").pop()!, d.error));
+      }
+      return c.nError ? 1 : 0;
+    }
+
+    if (action === "export") {
+      console.log(section("Obsidian 导出"));
+      console.log(dot("Vault", vaultPath));
+      let res: obsidian.ExportResult;
+      try {
+        res = obsidian.exportVault(eng, { vaultPath: opts.vault });
+      } catch (e) {
+        if (e instanceof DocmemError) {
+          console.log(bad("导出失败", e.message));
+          return 1;
+        }
+        throw e;
+      }
+      console.log(ok("写回摘要", `${res.summaries.length} 篇`));
+      console.log(ok("写回画布", `${res.canvases.length} 个`));
+      if (res.mirroredChunks) console.log(dot("镜像 chunk", `${res.mirroredChunks} 个（供 [[wikilink]] 解析）`));
+      console.log(dot("输出目录", res.outDir));
+      if (res.summaries.length === 0) console.log(dot("提示", "暂无可导出的 L2 摘要，先 `docmem summarize <doc>`"));
+      return 0;
+    }
+
+    console.log(bad("未知子命令", `obsidian ${action || "(空)"}（支持 import | export）`));
+    return 1;
+  } finally {
+    eng.close();
+  }
+}
+
 function cmdActionItems(home: string | undefined, status?: string, owner?: string): number {
   const eng = openEngine(home);
   if (eng == null) return 1;
@@ -368,6 +437,8 @@ const USAGE = `docmem — 本地工作文档总结 Agent（TypeScript 轻量版�
   action-items [--status s] [--owner o]
                                跨文档行动项清单
   tui                          启动交互式 TUI（前台单进程服务）
+  obsidian <import|export> [--vault <路径>]
+                               Obsidian Vault：导入为记忆 / 把 L2 摘要写回 Vault
 
 公共选项：--home <dir>   记忆库根目录（默认 ./.docmem，或 $DOCMEM_HOME）
 `;
@@ -391,6 +462,7 @@ async function main(): Promise<number> {
       k: { type: "string" },
       status: { type: "string" },
       owner: { type: "string" },
+      vault: { type: "string" },
     },
   });
   const home = values.home;
@@ -439,6 +511,8 @@ async function main(): Promise<number> {
         const { runTui } = await import("./tui/app.js");
         return await runTui({ home });
       }
+      case "obsidian":
+        return await cmdObsidian(home, positionals[0] ?? "", { vault: values.vault, noLlm });
       default:
         console.log(bad("未知命令", cmd));
         console.log(USAGE);

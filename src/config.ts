@@ -40,6 +40,14 @@ governance:
 profile:
   memory_char_limit: 2200       # MEMORY.md 字符硬上限
   user_char_limit: 1375         # USER.md 字符硬上限
+
+obsidian:
+  vault_path: ""                # Obsidian Vault 根目录；留空表示未启用
+  output_folder: docmem         # 写回 Vault 的子目录（摘要/画布/原文镜像）
+  exclude:                      # 额外排除目录（.obsidian/.trash 默认已跳过）
+    - Templates
+  mirror_refs: true             # 镜像被引用的 L0 chunk 进 Vault，使 [[wikilink]] 可解析
+  link_style: wikilink          # wikilink：[ref:] → [[chunk]]；plain：保留 [ref:]
 `;
 
 const FALLBACK_KEY_ENVS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
@@ -87,6 +95,14 @@ export interface ProfileConfig {
   userCharLimit: number;
 }
 
+export interface ObsidianConfig {
+  vaultPath: string;
+  outputFolder: string;
+  exclude: string[];
+  mirrorRefs: boolean;
+  linkStyle: string; // wikilink | plain
+}
+
 type Dict = Record<string, unknown>;
 
 function deepMerge(base: Dict, override: Dict): Dict {
@@ -123,6 +139,7 @@ export class Config {
     readonly ingest: IngestConfig,
     readonly governance: GovernanceConfig,
     readonly profile: ProfileConfig,
+    readonly obsidian: ObsidianConfig,
   ) {}
 
   static fromDict(d: Dict): Config {
@@ -132,6 +149,7 @@ export class Config {
     const chunk = sec(ingest, "chunk");
     const gov = sec(d, "governance");
     const prof = sec(d, "profile");
+    const obs = sec(d, "obsidian");
     return new Config(
       {
         provider: str(llm, "provider", "anthropic"),
@@ -159,6 +177,13 @@ export class Config {
       {
         memoryCharLimit: num(prof, "memory_char_limit", 2200),
         userCharLimit: num(prof, "user_char_limit", 1375),
+      },
+      {
+        vaultPath: str(obs, "vault_path", ""),
+        outputFolder: str(obs, "output_folder", "docmem"),
+        exclude: Array.isArray(obs["exclude"]) ? (obs["exclude"] as unknown[]).map(String) : [],
+        mirrorRefs: bool(obs, "mirror_refs", true),
+        linkStyle: str(obs, "link_style", "wikilink"),
       },
     );
   }

@@ -289,6 +289,11 @@ export function setDocumentStatus(con: DB, docId: string, status: string): void 
   con.prepare("UPDATE documents SET status=? WHERE doc_id=?").run(status, docId);
 }
 
+/** 列出全部文档（按导入时间），供导出/同步遍历。 */
+export function listDocuments(con: DB): DocumentRow[] {
+  return con.prepare("SELECT * FROM documents ORDER BY ingested_at, doc_id").all() as unknown as DocumentRow[];
+}
+
 /** 按 doc_id 精确，否则按 doc_id 前缀 / path / title 模糊匹配，返回首个文档行。 */
 export function findDocument(con: DB, key: string): DocumentRow | null {
   const exact = getDocument(con, key);

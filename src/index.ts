@@ -3,10 +3,10 @@
 export * from "./errors.js";
 export { MemoryPaths, resolveHome, DEFAULT_HOME_DIRNAME, ENV_HOME } from "./paths.js";
 export { Config, DEFAULT_CONFIG_YAML } from "./config.js";
-export type { Credential } from "./config.js";
+export type { Credential, ObsidianConfig } from "./config.js";
 export { parseJsonArray, parseJsonObject } from "./jsonutil.js";
 export { countTokens, ftsTokenize, ftsQuery, segment, simTokens, jaccard } from "./analyze.js";
-export { parseFile, isSupported, SUPPORTED_EXTS } from "./parse.js";
+export { parseFile, isSupported, extractFrontmatter, SUPPORTED_EXTS } from "./parse.js";
 export type { ParsedDoc } from "./parse.js";
 export { chunkDocument } from "./chunk.js";
 export type { Chunk } from "./chunk.js";
@@ -34,3 +34,5 @@ export type {
   SummaryValidation,
   SummaryDrill,
 } from "./engine.js";
+export * as obsidian from "./adapters/obsidian.js";
+export type { ObsidianOptions, ExportResult, WatchEvent } from "./adapters/obsidian.js";
