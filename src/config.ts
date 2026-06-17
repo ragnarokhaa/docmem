@@ -57,6 +57,13 @@ feishu:
     document_ids: []             # 要导入的飞书 docx document_id 列表
   export:
     folder_token: ""             # 导出新建文档所在文件夹 token（留空=我的空间根目录）
+  sync:
+    interval_minutes: 0          # >0 时 TUI 运行期间按分钟定时导入飞书文档（0=关闭）
+
+service:
+  watch:
+    enabled: false               # TUI 运行时自动监听 Obsidian Vault 变更并 ingest
+    debounce_ms: 1500
 `;
 
 const FALLBACK_KEY_ENVS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
@@ -118,6 +125,12 @@ export interface FeishuConfig {
   baseUrl: string;
   importDocumentIds: string[];
   exportFolderToken: string;
+  syncIntervalMinutes: number;
+}
+
+export interface ServiceConfig {
+  watchEnabled: boolean;
+  watchDebounceMs: number;
 }
 
 type Dict = Record<string, unknown>;
@@ -158,6 +171,7 @@ export class Config {
     readonly profile: ProfileConfig,
     readonly obsidian: ObsidianConfig,
     readonly feishu: FeishuConfig,
+    readonly service: ServiceConfig,
   ) {}
 
   static fromDict(d: Dict): Config {
@@ -171,6 +185,9 @@ export class Config {
     const fs_ = sec(d, "feishu");
     const fsImport = sec(fs_, "import");
     const fsExport = sec(fs_, "export");
+    const fsSync = sec(fs_, "sync");
+    const svc = sec(d, "service");
+    const svcWatch = sec(svc, "watch");
     return new Config(
       {
         provider: str(llm, "provider", "anthropic"),
@@ -212,6 +229,11 @@ export class Config {
         baseUrl: str(fs_, "base_url", "https://open.feishu.cn"),
         importDocumentIds: Array.isArray(fsImport["document_ids"]) ? (fsImport["document_ids"] as unknown[]).map(String) : [],
         exportFolderToken: str(fsExport, "folder_token", ""),
+        syncIntervalMinutes: num(fsSync, "interval_minutes", 0),
+      },
+      {
+        watchEnabled: bool(svcWatch, "enabled", false),
+        watchDebounceMs: num(svcWatch, "debounce_ms", 1500),
       },
     );
   }

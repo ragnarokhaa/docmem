@@ -12,6 +12,7 @@
 
 import * as fs from "node:fs";
 
+import { probeFeishu } from "./adapters/feishu/index.js";
 import { Config } from "./config.js";
 import * as ingestmod from "./ingest.js";
 import type { IngestReport } from "./ingest.js";
@@ -52,6 +53,18 @@ export interface DoctorL3Usage {
   over: boolean;
 }
 
+export interface DoctorObsidian {
+  configured: boolean;
+  vaultPath: string;
+  exists: boolean;
+}
+
+export interface DoctorFeishu {
+  credsPresent: boolean;
+  reachable: boolean | null; // null = 未探测（--no-llm 或无凭证）
+  detail: string;
+}
+
 export interface DoctorReport {
   home: string;
   llm: { provider: string; model: string; baseUrl: string };
@@ -59,6 +72,8 @@ export interface DoctorReport {
   storage: DoctorStorage;
   llmProbe: LLMInfo | null;
   l3: DoctorL3Usage[];
+  obsidian: DoctorObsidian;
+  feishu: DoctorFeishu;
   overallOk: boolean;
 }
 
@@ -171,6 +186,23 @@ export class Engine {
       }
     }
 
+    // Obsidian / 飞书（可选集成：仅报告状态，不影响 overallOk）
+    const obsidian: DoctorObsidian = {
+      configured: !!cfg.obsidian.vaultPath,
+      vaultPath: cfg.obsidian.vaultPath,
+      exists: !!cfg.obsidian.vaultPath && fs.existsSync(cfg.obsidian.vaultPath),
+    };
+    const feishuCredsPresent = !!(process.env[cfg.feishu.appIdEnv] && process.env[cfg.feishu.appSecretEnv]);
+    let feishu: DoctorFeishu = {
+      credsPresent: feishuCredsPresent,
+      reachable: null,
+      detail: feishuCredsPresent ? "已配置凭证（未探测）" : `未设置 ${cfg.feishu.appIdEnv} / ${cfg.feishu.appSecretEnv}`,
+    };
+    if (!noLlm && feishuCredsPresent) {
+      const p = await probeFeishu(cfg.feishu);
+      feishu = { credsPresent: p.credsPresent, reachable: p.reachable, detail: p.detail };
+    }
+
     return {
       home: paths.home,
       llm: { provider: cfg.llm.provider, model: cfg.llm.model, baseUrl: cfg.llm.baseUrl },
@@ -178,6 +210,8 @@ export class Engine {
       storage,
       llmProbe,
       l3,
+      obsidian,
+      feishu,
       overallOk,
     };
   }

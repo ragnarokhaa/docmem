@@ -3,7 +3,7 @@
 export * from "./errors.js";
 export { MemoryPaths, resolveHome, DEFAULT_HOME_DIRNAME, ENV_HOME } from "./paths.js";
 export { Config, DEFAULT_CONFIG_YAML } from "./config.js";
-export type { Credential, ObsidianConfig, FeishuConfig } from "./config.js";
+export type { Credential, ObsidianConfig, FeishuConfig, ServiceConfig } from "./config.js";
 export { parseJsonArray, parseJsonObject } from "./jsonutil.js";
 export { countTokens, ftsTokenize, ftsQuery, segment, simTokens, jaccard } from "./analyze.js";
 export { parseFile, isSupported, extractFrontmatter, SUPPORTED_EXTS } from "./parse.js";
@@ -33,7 +33,11 @@ export type {
   SummarizeOutcome,
   SummaryValidation,
   SummaryDrill,
+  DoctorObsidian,
+  DoctorFeishu,
 } from "./engine.js";
+export { startWorkers } from "./service/runtime.js";
+export type { WorkerEvent, WorkerHandle } from "./service/runtime.js";
 export * as obsidian from "./adapters/obsidian.js";
 export type { ObsidianOptions, ExportResult, WatchEvent } from "./adapters/obsidian.js";
 export * as feishu from "./adapters/feishu/index.js";

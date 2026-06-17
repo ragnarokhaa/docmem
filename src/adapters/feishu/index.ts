@@ -9,18 +9,41 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import type { FeishuConfig } from "../../config.js";
 import type { Engine } from "../../engine.js";
 import { DocmemError } from "../../errors.js";
 import type { IngestReport } from "../../ingest.js";
 import * as store from "../../store.js";
 import { markdownToBlocks } from "./blockmap.js";
-import type { FeishuClient } from "./client.js";
+import { HttpFeishuClient, type FeishuClient } from "./client.js";
 
 export * from "./client.js";
 export { markdownToBlocks } from "./blockmap.js";
 export type { FeishuBlock } from "./blockmap.js";
 
 const SOURCE = "feishu";
+
+export interface FeishuProbe {
+  credsPresent: boolean;
+  reachable: boolean;
+  detail: string;
+}
+
+/** 连通性体检：检查环境变量凭证 + 尝试取一次 token。绝不抛。 */
+export async function probeFeishu(cfg: FeishuConfig): Promise<FeishuProbe> {
+  const appId = process.env[cfg.appIdEnv];
+  const appSecret = process.env[cfg.appSecretEnv];
+  if (!appId || !appSecret) {
+    return { credsPresent: false, reachable: false, detail: `未设置环境变量 ${cfg.appIdEnv} / ${cfg.appSecretEnv}` };
+  }
+  try {
+    const client = new HttpFeishuClient({ appId, appSecret, baseUrl: cfg.baseUrl }, { retries: 1 });
+    await client.ping();
+    return { credsPresent: true, reachable: true, detail: "tenant_access_token 获取成功" };
+  } catch (e) {
+    return { credsPresent: true, reachable: false, detail: e instanceof Error ? e.message : String(e) };
+  }
+}
 
 function sha(s: string): string {
   return createHash("sha256").update(s, "utf-8").digest("hex");

@@ -12,12 +12,14 @@ docmem 是一个本地优先的工作文档记忆 Agent。它把散落在本机�
 ## Highlights
 
 - **TypeScript + ESM**：源码使用 TypeScript，构建后通过 `docmem` CLI 运行。
-- **极轻运行时**：运行时 npm 依赖只有 `yaml`；SQLite、FTS5、分词、HTTP 请求都使用 Node.js 内置能力。
+- **极轻内核**：核心运行时依赖只有 `yaml`（SQLite、FTS5、分词、HTTP 都用 Node 内置）；可选 TUI 额外用 `ink` / `react`，普通 CLI 不加载。
+- **内核/界面解耦**：业务逻辑收敛在 `Engine` 门面，CLI、TUI、Obsidian/飞书适配器都复用同一内核。
 - **本地优先**：`.docmem/` 保存配置、SQLite 数据库、原文 chunk、摘要、Mermaid 画布和 L3 画像文件。
 - **全链路可追溯**：L1 atom、L2 摘要条目和问答结果都带 ref，可用 `docmem drill-down <ref>` 回到 L0 原文。
 - **关键词召回优先**：使用 SQLite FTS5 + BM25；中文文本通过 `Intl.Segmenter` 预分词。
 - **治理内建**：写入前做去重、冲突标注和安全扫描，降低重复记忆、前后矛盾和提示注入风险。
 - **可离线跑基础流程**：`--no-llm` 可只建立 L0 索引或生成确定性摘要，便于测试和低成本整理。
+- **TUI 与同步**：`docmem tui` 交互式终端界面；Obsidian Vault 与飞书云文档双向导入/导出，可在 TUI 进程内跑后台同步。
 
 ## When To Use It
 
@@ -138,6 +140,9 @@ docmem summarize ./docs/weekly-report.md --no-llm
 | `docmem ask <query> [-k n]` | 召回片段 + L3 背景 + LLM 作答，答案要求带 `[ref:atom_id]`。 |
 | `docmem drill-down <ref>` | 将 atom_id、chunk_id 或 source_ref 下钻回 L0 原文 chunk。 |
 | `docmem action-items [--status s] [--owner o]` | 查看跨文档行动项，可按状态或负责人过滤。 |
+| `docmem tui` | 启动交互式 TUI（前台单进程「服务」，可挂后台 Obsidian 监听 / 飞书定时同步）。 |
+| `docmem obsidian <import\|export> [--vault <路径>]` | Obsidian Vault：导入为记忆 / 把 L2 摘要带 frontmatter+wikilink 写回。 |
+| `docmem feishu <import\|export> [--doc <id>...]` | 飞书云文档：导入为记忆 / 把 L2 摘要写回飞书（需 `FEISHU_APP_ID`/`FEISHU_APP_SECRET`）。 |
 
 公共选项：
 
@@ -150,6 +155,63 @@ docmem summarize ./docs/weekly-report.md --no-llm
 ```bash
 export DOCMEM_HOME=/path/to/.docmem
 ```
+
+## TUI And Sync Integrations
+
+### 交互式 TUI（前台单进程服务）
+
+```bash
+docmem tui     # 或 npm run tui
+```
+
+启动 Ink 终端界面，整个会话复用同一个记忆库连接。视图：Dashboard、Recall→下钻、Ask、Action Items、Ingest、Obsidian、Feishu。键位：`↑/↓` 选择、`Enter` 进入、`Esc` 返回、菜单选 `Quit` 退出（需真实 TTY）。
+
+在 `config.yaml` 打开后台 worker 后，TUI 运行期间会在同一进程内自动运行：
+
+```yaml
+service:
+  watch:
+    enabled: true          # 监听 Obsidian Vault 变更并自动 ingest
+feishu:
+  sync:
+    interval_minutes: 30   # >0 时按分钟定时导入飞书文档
+```
+
+### Obsidian（双向文件适配）
+
+```bash
+docmem obsidian import       # Vault 当 ingest 源（跳过 .obsidian/.trash/输出目录/Templates）
+docmem summarize <doc>
+docmem obsidian export       # L2 摘要/画布写回 <vault>/docmem/，[ref:]→[[wikilink]]、镜像 chunk
+```
+
+```yaml
+obsidian:
+  vault_path: /path/to/Vault
+  output_folder: docmem
+  mirror_refs: true
+  link_style: wikilink       # 或 plain（保留 [ref:]）
+```
+
+写回的笔记带 `docmem_generated: true` frontmatter，幂等覆盖、只动自己生成的文件（单一 owner）。导入时 frontmatter 会被剥离，标题优先取 `title:`。
+
+### 飞书（双向文档同步，开放 API）
+
+```bash
+export FEISHU_APP_ID=cli_xxx FEISHU_APP_SECRET=xxxx   # 凭证只从环境变量读
+docmem feishu import         # 飞书 docx 纯文本 → ingest（document_ids 配于 config 或 --doc）
+docmem summarize <doc>
+docmem feishu export         # 把 docmem 生成的 L2 摘要写回飞书新建/已映射文档
+```
+
+```yaml
+feishu:
+  base_url: https://open.feishu.cn
+  import: { document_ids: ["doccnXXXX"] }
+  export: { folder_token: "" }   # 留空=我的空间根目录
+```
+
+单一 owner：飞书来源文档只读入、不回写；docmem 摘要整篇覆盖写回。映射记录在 `sync_map` 表（schema v3）。HTTP 调用对 429 / 5xx / 频率限制做指数退避重试。`docmem doctor` 会体检 Vault 路径与飞书连通性。
 
 ## Memory Directory
 

@@ -128,6 +128,24 @@ async function cmdDoctor(home: string | undefined, noLlm: boolean): Promise<numb
     }
   }
 
+  console.log(section("集成"));
+  if (!rep.obsidian.configured) {
+    console.log(dot("Obsidian", "未配置 vault_path"));
+  } else if (rep.obsidian.exists) {
+    console.log(ok("Obsidian Vault", rep.obsidian.vaultPath));
+  } else {
+    console.log(bad("Obsidian Vault 路径不存在", rep.obsidian.vaultPath));
+  }
+  if (!rep.feishu.credsPresent) {
+    console.log(dot("飞书", rep.feishu.detail));
+  } else if (rep.feishu.reachable == null) {
+    console.log(dot("飞书", "已配置凭证（--no-llm 跳过连通性探测）"));
+  } else if (rep.feishu.reachable) {
+    console.log(ok("飞书连通", rep.feishu.detail));
+  } else {
+    console.log(bad("飞书无法连通", rep.feishu.detail));
+  }
+
   console.log(section("结论"));
   console.log(rep.overallOk ? ok("全部检查通过") : bad("存在未通过项（见上）"));
   return rep.overallOk ? 0 : 1;

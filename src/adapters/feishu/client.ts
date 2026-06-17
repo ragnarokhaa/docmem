@@ -11,6 +11,44 @@
 import type { FeishuBlock } from "./blockmap.js";
 import { FeishuError } from "../../errors.js";
 
+const RATE_LIMIT_CODES = new Set([99991400, 99991661]); // 频率限制 / 请求过于频繁
+
+function feishuErr(msg: string, retriable = false): FeishuError {
+  const e = new FeishuError(msg) as FeishuError & { retriable?: boolean };
+  e.retriable = retriable;
+  return e;
+}
+
+function isRetriableFeishu(e: unknown): boolean {
+  return e instanceof FeishuError && (e as FeishuError & { retriable?: boolean }).retriable === true;
+}
+
+/** 通用指数退避重试：isRetriable 命中且仍有次数才重试。纯函数，便于测试。 */
+export async function retryAsync<T>(
+  fn: () => Promise<T>,
+  opts: {
+    retries?: number;
+    baseDelayMs?: number;
+    isRetriable?: (e: unknown) => boolean;
+    sleep?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<T> {
+  const retries = opts.retries ?? 3;
+  const base = opts.baseDelayMs ?? 500;
+  const isRetriable = opts.isRetriable ?? (() => false);
+  const sleep = opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await fn();
+    } catch (e) {
+      attempt++;
+      if (attempt > retries || !isRetriable(e)) throw e;
+      await sleep(base * 2 ** (attempt - 1));
+    }
+  }
+}
+
 export interface FeishuClient {
   /** 取文档纯文本（用于导入 ingest）。 */
   getRawContent(documentId: string): Promise<string>;
@@ -39,8 +77,18 @@ interface ApiEnvelope<T> {
 export class HttpFeishuClient implements FeishuClient {
   private token: string | null = null;
   private tokenExp = 0;
+  private readonly retries: number;
+  private readonly baseDelayMs: number;
+  private readonly sleep?: (ms: number) => Promise<void>;
 
-  constructor(private readonly cred: FeishuCredentials) {}
+  constructor(
+    private readonly cred: FeishuCredentials,
+    opts: { retries?: number; baseDelayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+  ) {
+    this.retries = opts.retries ?? 3;
+    this.baseDelayMs = opts.baseDelayMs ?? 400;
+    this.sleep = opts.sleep;
+  }
 
   private base(): string {
     return (this.cred.baseUrl || "https://open.feishu.cn").replace(/\/+$/, "");
@@ -57,11 +105,11 @@ export class HttpFeishuClient implements FeishuClient {
         body: JSON.stringify({ app_id: this.cred.appId, app_secret: this.cred.appSecret }),
       });
     } catch (e) {
-      throw new FeishuError(`鉴权请求失败：${e instanceof Error ? e.message : e}`);
+      throw feishuErr(`鉴权请求失败：${e instanceof Error ? e.message : e}`, true);
     }
     const data = (await resp.json()) as ApiEnvelope<unknown>;
     if (!resp.ok || (data.code && data.code !== 0) || !data.tenant_access_token) {
-      throw new FeishuError(`获取 tenant_access_token 失败：${data.msg ?? `HTTP ${resp.status}`}`);
+      throw feishuErr(`获取 tenant_access_token 失败：${data.msg ?? `HTTP ${resp.status}`}`, resp.status >= 500);
     }
     this.token = data.tenant_access_token;
     this.tokenExp = nowS + (data.expire ?? 7200);
@@ -69,21 +117,32 @@ export class HttpFeishuClient implements FeishuClient {
   }
 
   private async api<T>(pathAndQuery: string, init: RequestInit): Promise<ApiEnvelope<T>> {
-    const token = await this.getToken();
-    let resp: Response;
-    try {
-      resp = await fetch(this.base() + pathAndQuery, {
-        ...init,
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
-      });
-    } catch (e) {
-      throw new FeishuError(`飞书请求失败（${pathAndQuery}）：${e instanceof Error ? e.message : e}`);
-    }
-    const data = (await resp.json()) as ApiEnvelope<T>;
-    if (!resp.ok || (data.code && data.code !== 0)) {
-      throw new FeishuError(`飞书 API 失败（${pathAndQuery}）：${data.msg ?? `HTTP ${resp.status}`}`);
-    }
-    return data;
+    return retryAsync(
+      async () => {
+        const token = await this.getToken();
+        let resp: Response;
+        try {
+          resp = await fetch(this.base() + pathAndQuery, {
+            ...init,
+            headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
+          });
+        } catch (e) {
+          throw feishuErr(`飞书请求失败（${pathAndQuery}）：${e instanceof Error ? e.message : e}`, true);
+        }
+        const data = (await resp.json()) as ApiEnvelope<T>;
+        if (!resp.ok || (data.code && data.code !== 0)) {
+          const retriable = resp.status === 429 || resp.status >= 500 || RATE_LIMIT_CODES.has(data.code ?? -1);
+          throw feishuErr(`飞书 API 失败（${pathAndQuery}）：${data.msg ?? `HTTP ${resp.status}`}`, retriable);
+        }
+        return data;
+      },
+      { retries: this.retries, baseDelayMs: this.baseDelayMs, isRetriable: isRetriableFeishu, sleep: this.sleep },
+    );
+  }
+
+  /** 仅验证可获取 tenant_access_token（doctor 连通性体检用）。 */
+  async ping(): Promise<void> {
+    await this.getToken();
   }
 
   async getRawContent(documentId: string): Promise<string> {

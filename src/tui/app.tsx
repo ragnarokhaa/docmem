@@ -15,6 +15,7 @@ import { StoreError } from "../errors.js";
 import { reportCounts } from "../ingest.js";
 import type { IngestReport } from "../ingest.js";
 import type { RecallHit } from "../recall.js";
+import { startWorkers } from "../service/runtime.js";
 import type { ActionItemRow } from "../store.js";
 import { SelectList, TextInput, type SelectItem } from "./components.js";
 
@@ -469,7 +470,14 @@ function FeishuView({ engine, onBack }: { engine: Engine; onBack: () => void }) 
 export function App({ engine }: { engine: Engine }) {
   const { exit } = useApp();
   const [view, setView] = useState<View>("menu");
+  const [workerMsg, setWorkerMsg] = useState("");
   const back = () => setView("menu");
+
+  useEffect(() => {
+    const h = startWorkers(engine, (e) => setWorkerMsg(`[${e.source}] ${e.message}`));
+    if (h.active.length) setWorkerMsg("后台 worker：" + h.active.join("；"));
+    return () => h.stop();
+  }, [engine]);
 
   return (
     <Box flexDirection="column" padding={1}>
@@ -482,6 +490,11 @@ export function App({ engine }: { engine: Engine }) {
       {view === "ingest" && <IngestView engine={engine} onBack={back} />}
       {view === "obsidian" && <ObsidianView engine={engine} onBack={back} />}
       {view === "feishu" && <FeishuView engine={engine} onBack={back} />}
+      {workerMsg ? (
+        <Box marginTop={1}>
+          <Text dimColor>● {workerMsg}</Text>
+        </Box>
+      ) : null}
       <Footer view={view} />
     </Box>
   );
