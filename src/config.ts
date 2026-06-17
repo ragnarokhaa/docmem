@@ -48,6 +48,15 @@ obsidian:
     - Templates
   mirror_refs: true             # 镜像被引用的 L0 chunk 进 Vault，使 [[wikilink]] 可解析
   link_style: wikilink          # wikilink：[ref:] → [[chunk]]；plain：保留 [ref:]
+
+feishu:
+  app_id_env: FEISHU_APP_ID      # 应用凭证只从环境变量读取（不写入仓库/配置/日志）
+  app_secret_env: FEISHU_APP_SECRET
+  base_url: https://open.feishu.cn
+  import:
+    document_ids: []             # 要导入的飞书 docx document_id 列表
+  export:
+    folder_token: ""             # 导出新建文档所在文件夹 token（留空=我的空间根目录）
 `;
 
 const FALLBACK_KEY_ENVS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
@@ -103,6 +112,14 @@ export interface ObsidianConfig {
   linkStyle: string; // wikilink | plain
 }
 
+export interface FeishuConfig {
+  appIdEnv: string;
+  appSecretEnv: string;
+  baseUrl: string;
+  importDocumentIds: string[];
+  exportFolderToken: string;
+}
+
 type Dict = Record<string, unknown>;
 
 function deepMerge(base: Dict, override: Dict): Dict {
@@ -140,6 +157,7 @@ export class Config {
     readonly governance: GovernanceConfig,
     readonly profile: ProfileConfig,
     readonly obsidian: ObsidianConfig,
+    readonly feishu: FeishuConfig,
   ) {}
 
   static fromDict(d: Dict): Config {
@@ -150,6 +168,9 @@ export class Config {
     const gov = sec(d, "governance");
     const prof = sec(d, "profile");
     const obs = sec(d, "obsidian");
+    const fs_ = sec(d, "feishu");
+    const fsImport = sec(fs_, "import");
+    const fsExport = sec(fs_, "export");
     return new Config(
       {
         provider: str(llm, "provider", "anthropic"),
@@ -184,6 +205,13 @@ export class Config {
         exclude: Array.isArray(obs["exclude"]) ? (obs["exclude"] as unknown[]).map(String) : [],
         mirrorRefs: bool(obs, "mirror_refs", true),
         linkStyle: str(obs, "link_style", "wikilink"),
+      },
+      {
+        appIdEnv: str(fs_, "app_id_env", "FEISHU_APP_ID"),
+        appSecretEnv: str(fs_, "app_secret_env", "FEISHU_APP_SECRET"),
+        baseUrl: str(fs_, "base_url", "https://open.feishu.cn"),
+        importDocumentIds: Array.isArray(fsImport["document_ids"]) ? (fsImport["document_ids"] as unknown[]).map(String) : [],
+        exportFolderToken: str(fsExport, "folder_token", ""),
       },
     );
   }

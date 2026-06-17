@@ -13,7 +13,7 @@ import { DEFAULT_CONFIG_YAML } from "./config.js";
 import { StoreError } from "./errors.js";
 import type { MemoryPaths } from "./paths.js";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta(
@@ -97,6 +97,20 @@ CREATE TABLE IF NOT EXISTS profile_versions(
   ts       INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_profile_versions_target ON profile_versions(target, ver);
+
+-- 外部同步映射（飞书 / Obsidian 等）：external_id ↔ doc_id，含内容 hash 做增量
+CREATE TABLE IF NOT EXISTS sync_map(
+  source         TEXT NOT NULL,        -- 'feishu' | 'obsidian'
+  direction      TEXT NOT NULL,        -- 'import' | 'export'
+  external_id    TEXT NOT NULL,        -- 飞书 document_id / 其他外部标识
+  doc_id         TEXT,
+  content_hash   TEXT,
+  last_synced_at INTEGER,
+  status         TEXT,
+  message        TEXT,
+  PRIMARY KEY (source, direction, external_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sync_map_doc ON sync_map(doc_id);
 `;
 
 export const EXPECTED_TABLES = new Set([
@@ -111,6 +125,7 @@ export const EXPECTED_TABLES = new Set([
   "messages",
   "messages_fts",
   "profile_versions",
+  "sync_map",
 ]);
 
 const COUNT_TABLES = ["documents", "chunks", "atoms", "action_items", "sessions", "messages", "profile_versions"];
@@ -447,4 +462,71 @@ export function deleteDocumentCascade(con: DB, docId: string): void {
   con.prepare("DELETE FROM atoms WHERE doc_id=?").run(docId);
   con.prepare("DELETE FROM chunks WHERE doc_id=?").run(docId);
   con.prepare("DELETE FROM documents WHERE doc_id=?").run(docId);
+}
+
+// ===========================================================================
+// 外部同步映射（sync_map）：飞书 / Obsidian 等的 external_id ↔ doc_id
+// ===========================================================================
+
+export interface SyncMapRow {
+  source: string;
+  direction: string;
+  external_id: string;
+  doc_id: string | null;
+  content_hash: string | null;
+  last_synced_at: number;
+  status: string | null;
+  message: string | null;
+}
+
+/** 防御式建表：兼容尚未 re-init 的旧库（schema < 3）。 */
+export function ensureSyncMap(con: DB): void {
+  con.exec(
+    "CREATE TABLE IF NOT EXISTS sync_map(source TEXT NOT NULL, direction TEXT NOT NULL, external_id TEXT NOT NULL, " +
+      "doc_id TEXT, content_hash TEXT, last_synced_at INTEGER, status TEXT, message TEXT, " +
+      "PRIMARY KEY (source, direction, external_id))",
+  );
+}
+
+export function upsertSyncMap(
+  con: DB,
+  o: {
+    source: string;
+    direction: string;
+    externalId: string;
+    docId?: string | null;
+    contentHash?: string | null;
+    status?: string;
+    message?: string | null;
+  },
+): void {
+  con
+    .prepare(
+      "INSERT OR REPLACE INTO sync_map(source, direction, external_id, doc_id, content_hash, last_synced_at, status, message) VALUES(?,?,?,?,?,?,?,?)",
+    )
+    .run(o.source, o.direction, o.externalId, o.docId ?? null, o.contentHash ?? null, now(), o.status ?? "ok", o.message ?? null);
+}
+
+export function getSyncMap(con: DB, source: string, direction: string, externalId: string): SyncMapRow | null {
+  return (
+    (con
+      .prepare("SELECT * FROM sync_map WHERE source=? AND direction=? AND external_id=?")
+      .get(source, direction, externalId) as SyncMapRow | undefined) ?? null
+  );
+}
+
+/** 按 doc_id 查映射（导出时复用已建的外部文档）。 */
+export function getSyncMapByDoc(con: DB, source: string, direction: string, docId: string): SyncMapRow | null {
+  return (
+    (con
+      .prepare("SELECT * FROM sync_map WHERE source=? AND direction=? AND doc_id=?")
+      .get(source, direction, docId) as SyncMapRow | undefined) ?? null
+  );
+}
+
+export function listSyncMap(con: DB, source?: string): SyncMapRow[] {
+  if (source) {
+    return con.prepare("SELECT * FROM sync_map WHERE source=? ORDER BY last_synced_at DESC").all(source) as unknown as SyncMapRow[];
+  }
+  return con.prepare("SELECT * FROM sync_map ORDER BY last_synced_at DESC").all() as unknown as SyncMapRow[];
 }

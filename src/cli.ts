@@ -18,6 +18,7 @@ process.emitWarning = ((warning: unknown, ...args: unknown[]) => {
 
 import { parseArgs } from "node:util";
 
+import * as feishu from "./adapters/feishu/index.js";
 import * as obsidian from "./adapters/obsidian.js";
 import { loadDotenv } from "./dotenv.js";
 import { Engine } from "./engine.js";
@@ -398,6 +399,76 @@ async function cmdObsidian(
   }
 }
 
+async function cmdFeishu(
+  home: string | undefined,
+  action: string,
+  opts: { docs?: string[]; noLlm: boolean },
+): Promise<number> {
+  const eng = openEngine(home);
+  if (eng == null) return 1;
+  try {
+    let client;
+    try {
+      client = feishu.clientFromEnv(eng.cfg.feishu);
+    } catch (e) {
+      console.log(bad("飞书凭证缺失", e instanceof Error ? e.message : String(e)));
+      return 1;
+    }
+
+    if (action === "import") {
+      const useNoLlm = opts.noLlm || !eng.hasCredential();
+      console.log(section("飞书导入"));
+      if (useNoLlm) console.log(dot("提示", "无 LLM 密钥或 --no-llm：仅建 L0，跳过 L1 抽取"));
+      let r: Awaited<ReturnType<typeof feishu.importFeishu>>;
+      try {
+        r = await feishu.importFeishu(eng, client, { documentIds: opts.docs, noLlm: useNoLlm });
+      } catch (e) {
+        if (e instanceof DocmemError) {
+          console.log(bad("导入失败", e.message));
+          return 1;
+        }
+        throw e;
+      }
+      const c = reportCounts(r.report);
+      console.log(ok("拉取文档", `${r.files.length} 篇`));
+      console.log(
+        ok("结果", `导入 ${c.nIngested} · 跳过 ${c.nSkipped} · 失败 ${c.nError} · ${c.totalChunks} chunk / ${c.totalAtoms} atom`),
+      );
+      for (const d of r.report.docs.filter((x) => x.status === "error")) {
+        console.log(bad(d.path.split("/").pop()!, d.error));
+      }
+      return c.nError ? 1 : 0;
+    }
+
+    if (action === "export") {
+      console.log(section("飞书导出"));
+      let res: feishu.FeishuExportResult;
+      try {
+        res = await feishu.exportFeishu(eng, client);
+      } catch (e) {
+        if (e instanceof DocmemError) {
+          console.log(bad("导出失败", e.message));
+          return 1;
+        }
+        throw e;
+      }
+      console.log(ok("已写回", `${res.exported.length} 篇（新建 ${res.exported.filter((x) => x.created).length}）`));
+      for (const x of res.exported.slice(0, 10)) {
+        console.log(dot(x.docId, `${x.created ? "新建" : "覆盖"} → ${x.documentId}`));
+      }
+      if (res.exported.length === 0) {
+        console.log(dot("提示", "无可导出的 L2 摘要（先 `docmem summarize`），或都是飞书导入来的文档"));
+      }
+      return 0;
+    }
+
+    console.log(bad("未知子命令", `feishu ${action || "(空)"}（支持 import | export）`));
+    return 1;
+  } finally {
+    eng.close();
+  }
+}
+
 function cmdActionItems(home: string | undefined, status?: string, owner?: string): number {
   const eng = openEngine(home);
   if (eng == null) return 1;
@@ -439,6 +510,8 @@ const USAGE = `docmem — 本地工作文档总结 Agent（TypeScript 轻量版�
   tui                          启动交互式 TUI（前台单进程服务）
   obsidian <import|export> [--vault <路径>]
                                Obsidian Vault：导入为记忆 / 把 L2 摘要写回 Vault
+  feishu <import|export> [--doc <id>...]
+                               飞书云文档：导入为记忆 / 把 L2 摘要写回飞书
 
 公共选项：--home <dir>   记忆库根目录（默认 ./.docmem，或 $DOCMEM_HOME）
 `;
@@ -463,6 +536,7 @@ async function main(): Promise<number> {
       status: { type: "string" },
       owner: { type: "string" },
       vault: { type: "string" },
+      doc: { type: "string", multiple: true },
     },
   });
   const home = values.home;
@@ -513,6 +587,8 @@ async function main(): Promise<number> {
       }
       case "obsidian":
         return await cmdObsidian(home, positionals[0] ?? "", { vault: values.vault, noLlm });
+      case "feishu":
+        return await cmdFeishu(home, positionals[0] ?? "", { docs: values.doc, noLlm });
       default:
         console.log(bad("未知命令", cmd));
         console.log(USAGE);

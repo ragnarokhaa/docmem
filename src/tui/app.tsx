@@ -8,6 +8,7 @@
 import { Box, render, Text, useApp, useInput } from "ink";
 import { useEffect, useState } from "react";
 
+import * as feishu from "../adapters/feishu/index.js";
 import * as obsidian from "../adapters/obsidian.js";
 import { Engine } from "../engine.js";
 import { StoreError } from "../errors.js";
@@ -17,7 +18,7 @@ import type { RecallHit } from "../recall.js";
 import type { ActionItemRow } from "../store.js";
 import { SelectList, TextInput, type SelectItem } from "./components.js";
 
-type View = "menu" | "dashboard" | "recall" | "ask" | "actions" | "ingest" | "obsidian";
+type View = "menu" | "dashboard" | "recall" | "ask" | "actions" | "ingest" | "obsidian" | "feishu";
 
 // --------------------------------------------------------------------------
 // 顶部 / 底部
@@ -52,6 +53,7 @@ function MenuView({ onSelect, onQuit }: { onSelect: (v: View) => void; onQuit: (
     { label: "Actions    行动项", value: "actions" },
     { label: "Ingest     导入文档", value: "ingest" },
     { label: "Obsidian   Vault 导入/导出", value: "obsidian" },
+    { label: "Feishu     飞书导入/导出", value: "feishu" },
     { label: "Quit       退出", value: "__quit" },
   ];
   return <SelectList items={items} onSelect={(it) => (it.value === "__quit" ? onQuit() : onSelect(it.value as View))} />;
@@ -388,6 +390,80 @@ function ObsidianView({ engine, onBack }: { engine: Engine; onBack: () => void }
 }
 
 // --------------------------------------------------------------------------
+// 飞书（导入 / 导出）
+// --------------------------------------------------------------------------
+function FeishuView({ engine, onBack }: { engine: Engine; onBack: () => void }) {
+  const [phase, setPhase] = useState<"menu" | "running" | "done" | "error">("menu");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+
+  const withClient = async (fn: (c: feishu.FeishuClient) => Promise<string>) => {
+    setPhase("running");
+    try {
+      const client = feishu.clientFromEnv(engine.cfg.feishu);
+      setMsg(await fn(client));
+      setPhase("done");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setPhase("error");
+    }
+  };
+  const doImport = () =>
+    withClient(async (c) => {
+      const r = await feishu.importFeishu(engine, c, { noLlm: !engine.hasCredential() });
+      const cc = reportCounts(r.report);
+      return `导入：拉取 ${r.files.length} 篇 · 入库 ${cc.nIngested} · 失败 ${cc.nError}`;
+    });
+  const doExport = () =>
+    withClient(async (c) => {
+      const res = await feishu.exportFeishu(engine, c);
+      return `导出：${res.exported.length} 篇（新建 ${res.exported.filter((x) => x.created).length}）`;
+    });
+
+  useInput(
+    (input, key) => {
+      if ((phase === "done" || phase === "error") && (key.escape || input === "q")) setPhase("menu");
+    },
+    { isActive: phase === "done" || phase === "error" },
+  );
+  useInput(
+    (_i, key) => {
+      if (phase === "menu" && key.escape) onBack();
+    },
+    { isActive: phase === "menu" },
+  );
+
+  if (phase === "running") return <Text><Text color="yellow">●</Text> 处理中…</Text>;
+  if (phase === "done") {
+    return (
+      <Box flexDirection="column">
+        <Text color="green">{msg}</Text>
+        <Text dimColor>Esc 返回</Text>
+      </Box>
+    );
+  }
+  if (phase === "error") {
+    return (
+      <Box flexDirection="column">
+        <Text color="red">失败：{err}</Text>
+        <Text dimColor>多半是未配置 FEISHU_APP_ID / FEISHU_APP_SECRET。Esc 返回</Text>
+      </Box>
+    );
+  }
+  const items: SelectItem<string>[] = [
+    { label: "Import  从飞书导入为记忆", value: "import" },
+    { label: "Export  把 L2 摘要写回飞书", value: "export" },
+  ];
+  return (
+    <Box flexDirection="column">
+      <Text dimColor>需 FEISHU_APP_ID / FEISHU_APP_SECRET；文档 ID 配于 feishu.import.document_ids</Text>
+      <SelectList items={items} onSelect={(it) => (it.value === "import" ? doImport() : doExport())} />
+      <Text dimColor>Enter 执行 · Esc 返回</Text>
+    </Box>
+  );
+}
+
+// --------------------------------------------------------------------------
 // App 根组件
 // --------------------------------------------------------------------------
 export function App({ engine }: { engine: Engine }) {
@@ -405,6 +481,7 @@ export function App({ engine }: { engine: Engine }) {
       {view === "actions" && <ActionsView engine={engine} onBack={back} />}
       {view === "ingest" && <IngestView engine={engine} onBack={back} />}
       {view === "obsidian" && <ObsidianView engine={engine} onBack={back} />}
+      {view === "feishu" && <FeishuView engine={engine} onBack={back} />}
       <Footer view={view} />
     </Box>
   );

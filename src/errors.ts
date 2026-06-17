@@ -14,3 +14,4 @@ export class ParseError extends DocmemError {}
 export class IngestError extends DocmemError {}
 export class SummarizeError extends DocmemError {}
 export class RecallError extends DocmemError {}
+export class FeishuError extends DocmemError {}
