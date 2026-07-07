@@ -395,7 +395,14 @@ async function main(): Promise<number> {
   });
   const home = values.home;
   const noLlm = values["no-llm"] ?? false;
-  const k = values.k != null ? Number(values.k) : undefined;
+  let k: number | undefined;
+  if (values.k != null) {
+    k = Number(values.k);
+    if (!Number.isInteger(k) || k <= 0) {
+      console.log(bad("无效的 -k", `需要正整数，收到：${values.k}`));
+      return 1;
+    }
+  }
 
   try {
     switch (cmd) {

@@ -138,10 +138,12 @@ function atomicUnits(body: string, maxTok: number): string[] {
   return units;
 }
 
-/** 最后兜底：按字符窗口硬切（CJK 1 字≈1 token，故 ≤maxTok 字符必不超预算）。 */
+/** 最后兜底：按字符窗口硬切（CJK 1 字≈1 token，故 ≤maxTok 字符必不超预算）。
+ * 按码点（而非 UTF-16 code unit）切，避免把代理对切成孤立代理项、损坏原文。 */
 function hardPieces(s: string, maxTok: number): string[] {
   const size = Math.max(maxTok, 1);
+  const cps = [...s];
   const out: string[] = [];
-  for (let i = 0; i < s.length; i += size) out.push(s.slice(i, i + size));
+  for (let i = 0; i < cps.length; i += size) out.push(cps.slice(i, i + size).join(""));
   return out;
 }
