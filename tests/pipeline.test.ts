@@ -103,6 +103,34 @@ describe("ingest", () => {
     }
   });
 
+  it("重导失败回滚后，旧版 refs（源副本 + chunk 文件）原样保留", async () => {
+    const con = store.openStore(paths);
+    try {
+      const docPath = path.join(tmp, "report.md");
+      const r1 = await ingestFile(con, paths, cfg, null, docPath);
+      expect(r1.status).toBe("ingested");
+      const refDir = paths.refsDocDir(r1.docId);
+      const oldFiles = fs.readdirSync(refDir).sort();
+      expect(oldFiles.length).toBeGreaterThan(0);
+      const oldChunkText = (store.listChunks(con, r1.docId)[0] ?? { text: "" }).text;
+
+      // 改成空白内容 → parseFile 抛「解析得到空文本」→ 事务回滚
+      fs.writeFileSync(docPath, "   \n  \n", "utf-8");
+      const r2 = await ingestFile(con, paths, cfg, null, docPath);
+      expect(r2.status).toBe("error");
+
+      // DB 回滚成功：旧 chunks 仍在
+      expect(store.listChunks(con, r1.docId)[0]?.text).toBe(oldChunkText);
+      // refs 目录不能被半途删除（曾经的 bug：回滚后源副本与 chunk 文件永久丢失）
+      expect(fs.existsSync(refDir)).toBe(true);
+      expect(fs.readdirSync(refDir).sort()).toEqual(oldFiles);
+      // 暂存目录不残留
+      expect(fs.existsSync(refDir + ".staging")).toBe(false);
+    } finally {
+      con.close();
+    }
+  });
+
   it("--no-llm（llm=null）只建 L0", async () => {
     const con = store.openStore(paths);
     try {

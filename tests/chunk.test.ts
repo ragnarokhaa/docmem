@@ -41,6 +41,23 @@ describe("chunkDocument", () => {
     }
   });
 
+  it("硬切不切断代理对（扩展 B 区汉字等非 BMP 字符）", () => {
+    // 每个扩展 B 汉字占 2 个 UTF-16 code unit；奇数 maxTokens 曾把代理对切成孤立代理项
+    const text = "\u{20000}\u{20001}\u{20002}\u{20003}\u{20004}".repeat(60);
+    const small = { mode: "structure", maxTokens: 65, overlap: 0 };
+    const chunks = chunkDocument(text, small);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) {
+      for (const ch of c.text) {
+        const cp = ch.codePointAt(0)!;
+        expect(cp >= 0xd800 && cp <= 0xdfff).toBe(false); // 无孤立代理项
+      }
+      expect(countTokens(c.text)).toBeLessThanOrEqual(65);
+    }
+    // 无 overlap 时逐字重组应还原原文（中间的 \n\n 连接不影响本文本：单段无空行）
+    expect(chunks.map((c) => c.text).join("")).toBe(text);
+  });
+
   it("ord 连续递增", () => {
     const text = "# A\nx\n\n# B\ny\n\n# C\nz";
     const ords = chunkDocument(text, cfg).map((c) => c.ord);

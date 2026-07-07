@@ -120,6 +120,8 @@ export async function ingestFile(
     path: filePath, docId, status: "ingested", title: "",
     nChunks: 0, nCandidates: 0, nAtoms: 0, byType: {}, deduped: 0, dropped: 0, conflicts: 0, error: "",
   };
+  const docDir = paths.refsDocDir(docId);
+  const stageDir = docDir + ".staging";
   con.exec("BEGIN");
   try {
     const h = fileHash(filePath);
@@ -134,7 +136,6 @@ export async function ingestFile(
     }
     if (existing != null) {
       store.deleteDocumentCascade(con, docId);
-      fs.rmSync(paths.refsDocDir(docId), { recursive: true, force: true });
       rep.status = "reingested";
     }
 
@@ -146,10 +147,12 @@ export async function ingestFile(
     const lang = cfg.ingest.bm25Language;
 
     // ---- 写 L0：documents + refs/ + chunks(+fts) ----
-    const docDir = paths.refsDocDir(docId);
-    fs.mkdirSync(docDir, { recursive: true });
+    // 新 refs 先写入暂存目录，提交前才替换旧目录：
+    // 中途任何失败（解析/抽取/入库）ROLLBACK 后，旧 refs（源副本 + chunk 文件）原样保留。
+    fs.rmSync(stageDir, { recursive: true, force: true });
+    fs.mkdirSync(stageDir, { recursive: true });
     try {
-      fs.copyFileSync(filePath, path.join(docDir, "source" + parsed.ext));
+      fs.copyFileSync(filePath, path.join(stageDir, "source" + parsed.ext));
     } catch {
       /* 源文件副本失败不致命 */
     }
@@ -166,7 +169,7 @@ export async function ingestFile(
     for (const c of chunks) {
       const chunkId = `${docId}#c${String(c.ord).padStart(4, "0")}`;
       const refFile = path.join(docDir, `chunk-${String(c.ord).padStart(4, "0")}.md`);
-      fs.writeFileSync(refFile, refMd(docId, chunkId, c, path.resolve(filePath)), "utf-8");
+      fs.writeFileSync(path.join(stageDir, path.basename(refFile)), refMd(docId, chunkId, c, path.resolve(filePath)), "utf-8");
       store.insertChunk(con, {
         chunkId, docId, ord: c.ord, text: c.text, refPath: refFile,
         tokenLen: c.tokenLen, ftsText: ftsTokenize(c.text, lang),
@@ -213,10 +216,13 @@ export async function ingestFile(
       }
     }
 
+    fs.rmSync(docDir, { recursive: true, force: true });
+    fs.renameSync(stageDir, docDir);
     con.exec("COMMIT");
     return rep;
   } catch (e) {
     con.exec("ROLLBACK");
+    fs.rmSync(stageDir, { recursive: true, force: true });
     rep.status = "error";
     rep.error =
       e instanceof ParseError || e instanceof IngestError
